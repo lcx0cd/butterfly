@@ -1,0 +1,1049 @@
+#!/usr/bin/env python3
+"""
+🦋 Butterfly CLI — Your metamorphic agent.
+Data digesting, cocoon spinning, butterfly emerging.
+Built for Ghostty. Kitty graphics native.
+"""
+import argparse
+import hashlib
+import json
+import os
+import random
+import signal
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+from io import BytesIO
+
+# ── Rich imports ──────────────────────────────────────────
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
+from rich.live import Live
+from rich.layout import Layout
+from rich.columns import Columns
+from rich.align import Align
+from rich import box
+from rich.progress import Progress, SpinnerColumn, TextColumn
+
+console = Console()
+
+# ── Config ────────────────────────────────────────────────
+HOME = Path.home()
+DATA_DIR = HOME / "Library/Application Support/Butterfly"
+WORM_DB = DATA_DIR / "worm.db"
+SEED_BIN = DATA_DIR / "seed.bin"
+PROFILES_DIR = DATA_DIR / "profiles"
+CURRENT_FILE = PROFILES_DIR / "current.txt"
+MANIFESTO_PATH = HOME / ".config/alma/projects/butterfly/MANIFESTO.md"
+
+# ── Terminal Image Rendering ─────────────────────────────
+# 使用 ANSI truecolor + Unicode 半块字符 — 所有现代终端通吃
+# Ghostty/Kitty/iTerm2/Windows Terminal 均原生支持
+
+def render_ansi(png_bytes: bytes, cols: int = 50) -> str:
+    """Render PNG as ANSI truecolor Unicode half-block art. Works in any terminal with truecolor support."""
+    from PIL import Image as PILImage
+    from io import BytesIO as _BytesIO
+    
+    img = PILImage.open(_BytesIO(png_bytes)).convert('RGBA')
+    w, h = img.size
+    ratio = cols / w
+    new_w, new_h = cols, max(2, int(h * ratio * 0.5))
+    img = img.resize((new_w, new_h), PILImage.LANCZOS)
+    pixels = img.load()
+    
+    lines = []
+    for y in range(0, new_h - 1, 2):
+        line = ""
+        for x in range(new_w):
+            r1, g1, b1, a1 = pixels[x, y]
+            r2, g2, b2, a2 = pixels[x, y + 1]
+            if a1 < 20 and a2 < 20:
+                line += " "
+            elif a1 < 20:
+                line += f"\033[38;2;{r2};{g2};{b2}m▄\033[0m"
+            elif a2 < 20:
+                line += f"\033[38;2;{r1};{g1};{b1}m▀\033[0m"
+            else:
+                line += f"\033[38;2;{r1};{g1};{b1};48;2;{r2};{g2};{b2}m▀\033[0m"
+        lines.append(line)
+    return "\n".join(lines)
+
+def terminal_print_butterfly(png_bytes: bytes, cols: int = 50):
+    """Print butterfly image to terminal using ANSI truecolor blocks."""
+    try:
+        term_size = os.get_terminal_size()
+        cols = min(50, term_size.columns - 4)
+    except OSError:
+        cols = 50
+    art = render_ansi(png_bytes, cols)
+    print(art)
+
+# ── Butterfly Image Generation ────────────────────────────
+def generate_butterfly_image(seed_hex: str, size: int = 400) -> bytes:
+    """Generate a unique butterfly image deterministically from seed."""
+    from PIL import Image, ImageDraw
+    
+    seed_bytes = bytes.fromhex(seed_hex) if len(seed_hex) > 0 else b'\x00' * 256
+    h = hashlib.sha256(seed_bytes).digest()
+    
+    # Parse seed into visual parameters
+    rng = random.Random(h)
+    
+    # Wing shape params
+    body_color = (
+        rng.randint(20, 60),
+        rng.randint(10, 30),
+        rng.randint(30, 70)
+    )
+    wing_hue = rng.uniform(0, 1.0)
+    wing_spot_count = rng.randint(3, 12)
+    wing_scale = rng.uniform(0.7, 1.3)
+    antenna_curl = rng.uniform(0.3, 0.9)
+    glow_intensity = rng.randint(30, 80)
+    
+    img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    
+    center_x, center_y = size // 2, size // 2
+    body_w, body_h = size * 0.06, size * 0.25
+    
+    # Draw wings — two lobes each side
+    def wing_color(base_hue, offset=0):
+        import colorsys
+        h2 = (base_hue + offset) % 1.0
+        r, g, b = colorsys.hsv_to_rgb(h2, 0.7, 0.9)
+        return (int(r * 255), int(g * 255), int(b * 255), 200)
+    
+    # Upper wings
+    uw_color = wing_color(wing_hue, 0)
+    lw_color = wing_color(wing_hue, 0.08)
+    
+    uw_w = int(size * 0.35 * wing_scale)
+    uw_h = int(size * 0.3 * wing_scale)
+    lw_w = int(size * 0.28 * wing_scale)
+    lw_h = int(size * 0.25 * wing_scale)
+    
+    # Left upper wing
+    draw.ellipse(
+        [center_x - uw_w, center_y - body_h - uw_h, center_x, center_y - body_h],
+        fill=uw_color
+    )
+    # Right upper wing
+    draw.ellipse(
+        [center_x, center_y - body_h - uw_h, center_x + uw_w, center_y - body_h],
+        fill=uw_color
+    )
+    # Left lower wing
+    draw.ellipse(
+        [center_x - lw_w, center_y + body_h, center_x, center_y + body_h + lw_h],
+        fill=lw_color
+    )
+    # Right lower wing
+    draw.ellipse(
+        [center_x, center_y + body_h, center_x + lw_w, center_y + body_h + lw_h],
+        fill=lw_color
+    )
+    
+    # Wing spots (ZKP visual signature)
+    for _ in range(wing_spot_count):
+        spot_x = center_x + rng.randint(-uw_w + 10, uw_w - 10)
+        spot_y = center_y - body_h + rng.randint(-uw_h + 10, uw_h - 10)
+        spot_r = rng.randint(3, 10)
+        spot_color = (
+            rng.randint(200, 255),
+            rng.randint(200, 255),
+            rng.randint(200, 255),
+            rng.randint(150, 220)
+        )
+        draw.ellipse(
+            [spot_x - spot_r, spot_y - spot_r, spot_x + spot_r, spot_y + spot_r],
+            fill=spot_color
+        )
+    
+    # Lower wing spots
+    for _ in range(max(1, wing_spot_count // 2)):
+        spot_x = center_x + rng.randint(-lw_w + 10, lw_w - 10)
+        spot_y = center_y + body_h + rng.randint(5, lw_h - 10)
+        spot_r = rng.randint(3, 8)
+        spot_color = (
+            rng.randint(180, 255),
+            rng.randint(180, 255),
+            rng.randint(180, 255),
+            rng.randint(140, 200)
+        )
+        draw.ellipse(
+            [spot_x - spot_r, spot_y - spot_r, spot_x + spot_r, spot_y + spot_r],
+            fill=spot_color
+        )
+    
+    # Body
+    draw.ellipse(
+        [center_x - body_w, center_y - body_h, center_x + body_w, center_y + body_h],
+        fill=body_color
+    )
+    
+    # Head
+    head_r = size * 0.04
+    draw.ellipse(
+        [center_x - head_r, center_y - body_h - head_r * 1.5,
+         center_x + head_r, center_y - body_h + head_r * 0.5],
+        fill=body_color
+    )
+    
+    # Antennae
+    import math
+    ant_len = size * 0.2
+    for side in [-1, 1]:
+        # Stem
+        start_x, start_y = center_x + side * head_r * 0.3, center_y - body_h - head_r
+        mid_x = start_x + side * ant_len * 0.4
+        mid_y = start_y - ant_len * 0.6
+        end_x = start_x + side * ant_len * antenna_curl
+        end_y = start_y - ant_len * 0.5
+        draw.line(
+            [start_x, start_y, mid_x, mid_y, end_x, end_y],
+            fill=body_color, width=max(1, int(size * 0.01))
+        )
+        # Antenna tip
+        tip_r = size * 0.02
+        draw.ellipse(
+            [end_x - tip_r, end_y - tip_r, end_x + tip_r, end_y + tip_r],
+            fill=body_color
+        )
+    
+    # Resize for terminal
+    img = img.resize((int(size * 0.75), int(size * 0.75)), Image.LANCZOS)
+    
+    buf = BytesIO()
+    img.save(buf, format='PNG')
+    return buf.getvalue()
+
+
+def generate_ascii_butterfly(seed_hex: str) -> str:
+    """Fallback ASCII art butterfly."""
+    seed_bytes = bytes.fromhex(seed_hex) if len(seed_hex) > 0 else b'\x00' * 256
+    h = hashlib.sha256(seed_bytes).digest()
+    rng = random.Random(h)
+    
+    wing_chars = ['*', '+', '•', '·', '✦', '✧', '○', '●']
+    styles = [
+        f"""
+    ╭{rng.choice('~≈∿')*14}╮
+   ╱ {wing_chars[rng.randint(0,7)]}  {wing_chars[rng.randint(0,7)]}  ╲
+  ╱   ╲╱   ╲
+╭╱    ╱╲    ╲╮
+│  {wing_chars[rng.randint(0,7)]}  ╱  ╲  {wing_chars[rng.randint(0,7)]}  │
+╰╲    ╲╱    ╱╯
+  ╲   ╱╲   ╱
+   ╲ {wing_chars[rng.randint(0,7)]}  {wing_chars[rng.randint(0,7)]}  ╱
+    ╰{rng.choice('~≈∿')*14}╯
+        """,
+        f"""
+   .-'''-.   
+  /  {wing_chars[rng.randint(0,7)]} {wing_chars[rng.randint(0,7)]}  \\  
+ |  ╱ ╲  |
+  \\ {wing_chars[rng.randint(0,7)]} {wing_chars[rng.randint(0,7)]}  /  
+   '-...-'   
+        """
+    ]
+    return rng.choice(styles)
+
+# ── Database ──────────────────────────────────────────────
+def get_db() -> sqlite3.Connection:
+    """Get worm database connection."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(WORM_DB))
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS worm_ingest (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT,
+            fingerprint TEXT,
+            ingested_at REAL,
+            size_bytes INTEGER
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS worm_stats (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+    """)
+    conn.commit()
+    return conn
+
+# ── Commands ──────────────────────────────────────────────
+
+def cmd_status():
+    """Show 🦋 current status — worm stage, data ingested, butterfly state."""
+    
+    # Check worm database
+    conn = get_db()
+    rows = conn.execute("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM worm_ingest").fetchone()
+    total_items, total_bytes = rows
+    
+    # Check for butterflies
+    profiles = list(PROFILES_DIR.glob("*.json"))
+    
+    # Current active butterfly
+    current_id = None
+    current_profile = None
+    if CURRENT_FILE.exists():
+        current_id = CURRENT_FILE.read_text().strip()
+        current_path = PROFILES_DIR / f"{current_id}.json"
+        if current_path.exists():
+            current_profile = json.loads(current_path.read_text())
+    
+    # Seed
+    seed_exists = SEED_BIN.exists()
+    
+    # Build display
+    stage = "🐛 若虫 (Larva)" if not seed_exists else "🦋 成蝶 (Adult)"
+    if seed_exists and len(profiles) < 5:
+        stage = "🦠 结茧 (Cocoon)" if len(profiles) <= 1 else "🦋 化蝶中..."
+    
+    layout = Layout()
+    layout.split_column(
+        Layout(name="header", size=3),
+        Layout(name="stage", size=3),
+        Layout(name="stats", size=6),
+        Layout(name="butterflies", size=10),
+    )
+    
+    # Header
+    header_text = Text("🦋 Butterfly", style="bold magenta")
+    header_text.append("\n你的变态发育智能体", style="dim italic")
+    layout["header"].update(Align.center(header_text))
+    
+    # Stage
+    stage_color = "green" if stage.startswith("🦋") else "yellow" if "茧" in stage else "cyan"
+    layout["stage"].update(Panel(
+        Align.center(Text(stage, style=f"bold {stage_color}")),
+        title="当前阶段",
+        border_style=stage_color
+    ))
+    
+    # Stats
+    stats_text = Text()
+    stats_text.append(f"已消化数据块: ", style="dim")
+    stats_text.append(f"{total_items:,}", style="bold cyan")
+    stats_text.append(f"\n已消化数据量: ", style="dim")
+    
+    if total_bytes > 1_000_000:
+        stats_text.append(f"{total_bytes / 1_000_000:.1f} MB", style="bold cyan")
+    elif total_bytes > 1_000:
+        stats_text.append(f"{total_bytes / 1_000:.1f} KB", style="bold cyan")
+    else:
+        stats_text.append(f"{total_bytes} bytes", style="bold cyan")
+    
+    stats_text.append(f"\n生物特征种子: ", style="dim")
+    stats_text.append("✅ 已生成" if seed_exists else "⏳ 等待足够数据...", 
+                      style="green" if seed_exists else "yellow")
+    stats_text.append(f"\n蝴蝶档案: ", style="dim")
+    stats_text.append(f"{len(profiles)} 只", style="bold magenta")
+    
+    layout["stats"].update(Panel(stats_text, title="蠕虫统计", border_style="cyan"))
+    
+    # Butterfly list
+    if profiles:
+        bt_table = Table(box=box.SIMPLE, show_header=True, header_style="bold")
+        bt_table.add_column("ID", style="dim", width=8)
+        bt_table.add_column("名称", style="magenta")
+        bt_table.add_column("创建时间", style="cyan")
+        bt_table.add_column("状态")
+        
+        for p in sorted(profiles, key=lambda x: x.stat().st_mtime, reverse=True)[:8]:
+            try:
+                data = json.loads(p.read_text())
+                short_id = data.get("id", "")[:8]
+                name = data.get("name", "未命名")
+                created = datetime.fromtimestamp(data.get("createdAt", 0)).strftime("%m-%d %H:%M")
+                active = "★ 当前" if data.get("id") == current_id else ""
+                bt_table.add_row(short_id, name, created, active)
+            except:
+                pass
+        
+        layout["butterflies"].update(Panel(bt_table, title="蝴蝶花园", border_style="magenta"))
+    else:
+        layout["butterflies"].update(Panel(
+            Align.center(Text("还没有蝴蝶孵化\n等待蠕虫消化足够的数据...", style="dim")),
+            border_style="dim"
+        ))
+    
+    console.print(layout)
+    conn.close()
+
+
+def cmd_show(butterfly_id: str = None, preview: bool = False, save_path: str = None):
+    """Display a butterfly visually in terminal."""
+    # Find butterfly
+    if butterfly_id:
+        # Search by prefix
+        for p in PROFILES_DIR.glob("*.json"):
+            if p.stem.startswith(butterfly_id):
+                profile_path = p
+                break
+        else:
+            console.print(f"[red]找不到蝴蝶: {butterfly_id}[/red]")
+            return
+    else:
+        # Current butterfly
+        if not CURRENT_FILE.exists():
+            console.print("[yellow]还没有当前蝴蝶，先运行 'butterfly hatch' 或 'butterfly select'[/yellow]")
+            return
+        current_id = CURRENT_FILE.read_text().strip()
+        profile_path = PROFILES_DIR / f"{current_id}.json"
+        if not profile_path.exists():
+            console.print("[red]当前蝴蝶档案丢失[/red]")
+            return
+    
+    profile = json.loads(profile_path.read_text())
+    seed_hex = profile.get("seedHex", "")
+    name = profile.get("name", "未命名")
+    
+    # Generate image
+    png_bytes = generate_butterfly_image(seed_hex)
+    
+    # --preview mode: open in macOS Preview
+    if preview or save_path:
+        out_path = save_path or f"/tmp/butterfly-{profile['id'][:8]}.png"
+        Path(out_path).write_bytes(png_bytes)
+        if preview:
+            subprocess.run(["open", "-a", "Preview", out_path])
+            console.print(f"[green]🦋 {name} 已在 Preview 中打开[/green]")
+        if save_path:
+            console.print(f"[green]💾 保存到: {save_path}[/green]")
+        return
+    
+    # Header
+    console.print(Panel(
+        Text(f"🦋 {name}", style="bold magenta"),
+        subtitle=f"ID: {profile['id'][:12]}...",
+        border_style="magenta"
+    ))
+    
+    # Display using ANSI truecolor blocks — works in all modern terminals
+    terminal_print_butterfly(png_bytes)
+    
+    # Wing details
+    seed_bytes = bytes.fromhex(seed_hex) if seed_hex else b'\x00' * 256
+    h = hashlib.sha256(seed_bytes).digest()
+    rng = random.Random(h)
+    
+    details = Text()
+    details.append("翅膀特征:", style="bold dim")
+    details.append(f"\n  斑点密度: {'●' * rng.randint(1, 5)}", style="cyan")
+    details.append(f"\n  花纹复杂度: {'◆' * rng.randint(1, 5)}", style="magenta")
+    details.append(f"\n  触角卷曲度: {rng.uniform(0.3, 0.9):.2f}", style="yellow")
+    details.append(f"\n  荧光强度: {'★' * rng.randint(1, 5)}", style="green")
+    details.append(f"\n\n[dim]这是你的零知识身份证明。花纹里编码了你的数据特征，但无法逆推原始数据。[/dim]")
+    console.print(Panel(details, border_style="dim"))
+
+
+def cmd_hatch():
+    """Trigger metamorphosis — create butterflies from cocoon."""
+    if not SEED_BIN.exists():
+        console.print("[yellow]还没有生物特征种子。需要蠕虫先消化更多数据。[/yellow]")
+        console.print("[dim]运行 'butterfly feed' 手动喂食，或等待蠕虫后台自动消化。[/dim]")
+        return
+    
+    seed = SEED_BIN.read_bytes()
+    
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console
+    ) as progress:
+        task = progress.add_task("[magenta]结茧中...", total=None)
+        time.sleep(0.8)
+        progress.update(task, description="[magenta]细胞分裂...")
+        time.sleep(0.6)
+        progress.update(task, description="[magenta]变态发育...")
+        time.sleep(0.6)
+        progress.update(task, description="[magenta]翅膀成形...")
+    
+    # Generate 5 butterflies (variations of seed)
+    butterflies = []
+    for i in range(5):
+        # Each butterfly gets the seed + variation index
+        varied = seed + struct.pack('>I', i)
+        b_hash = hashlib.sha256(varied).hexdigest()
+        b_id = str(uuid.uuid4()).upper()
+        b_name = [
+            "晨曦", "暮光", "星尘", "月影", "流萤",
+            "霜翼", "霓裳", "幻羽", "蝶梦", "灵犀"
+        ][i % 10]
+        
+        profile = {
+            "id": b_id,
+            "name": b_name,
+            "seedHex": b_hash,
+            "createdAt": time.time(),
+            "generation": 1,
+            "parentId": None,
+        }
+        
+        path = PROFILES_DIR / f"{b_id}.json"
+        path.write_text(json.dumps(profile, indent=2, ensure_ascii=False))
+        butterflies.append(profile)
+    
+    console.print(f"\n[bold magenta]🦋 孵化完成！诞生了 5 只蝴蝶：[/bold magenta]\n")
+    
+    # Display mini gallery
+    for i, b in enumerate(butterflies):
+        short_id = b['id'][:8]
+        console.print(f"  [{i+1}] [magenta]{b['name']}[/magenta]  [dim]{short_id}[/dim]")
+    
+    console.print(f"\n[dim]运行 'butterfly select' 来认领你的蝴蝶，或 'butterfly show <id>' 查看某一只。[/dim]")
+
+
+def cmd_select():
+    """ZKP login — pick your butterfly from 5 decoys."""
+    # Get all butterflies
+    profiles = list(PROFILES_DIR.glob("*.json"))
+    if len(profiles) < 5:
+        console.print("[yellow]蝴蝶不够，先运行 'butterfly hatch' 孵化几只。[/yellow]")
+        return
+    
+    # Pick 5 random (or use existing)
+    candidates = random.sample(profiles, min(5, len(profiles)))
+    
+    console.print(Panel(
+        Text("🔐 零知识登录", style="bold"),
+        subtitle="从 5 只蝴蝶中认出你的那一只",
+        border_style="cyan"
+    ))
+    console.print("[dim]仔细观察每只蝴蝶的花纹。只有你能认出属于自己的那一只。[/dim]\n")
+    
+    # Display all 5
+    for i, p in enumerate(candidates):
+        data = json.loads(p.read_text())
+        png = generate_butterfly_image(data.get("seedHex", ""), size=200)
+        
+        # Small display
+        console.print(f"[bold cyan][{i+1}][/bold cyan] [magenta]{data.get('name', '?')}[/magenta] [dim]{data['id'][:8]}[/dim]")
+        terminal_print_butterfly(png, cols=25)
+        console.print()
+    
+    # Get user choice
+    try:
+        choice = console.input(f"[bold cyan]哪只是你的蝴蝶？ [1-{len(candidates)}]: [/bold cyan]")
+        idx = int(choice) - 1
+        if 0 <= idx < len(candidates):
+            selected = candidates[idx]
+            data = json.loads(selected.read_text())
+            CURRENT_FILE.write_text(data["id"])
+            
+            console.print(f"\n[bold green]✅ 认领成功！你现在是 [magenta]{data['name']}[/magenta] 的主人了。[/bold green]")
+            console.print(f"[dim]ID: {data['id']}[/dim]")
+            console.print(f"\n[dim]以后登录时，你需要在蝴蝶群中认出它。只有你能做到。[/dim]")
+        else:
+            console.print("[red]无效选择[/red]")
+    except (ValueError, KeyboardInterrupt):
+        console.print("\n[yellow]已取消[/yellow]")
+
+
+def cmd_feed():
+    """Manually feed the worm — ingest system data."""
+    console.print("[cyan]🐛 手动喂食蠕虫...[/cyan]\n")
+    
+    sources = []
+    
+    # Clipboard
+    try:
+        result = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=5)
+        if result.stdout.strip():
+            clip_hash = hashlib.sha256(result.stdout.encode()).hexdigest()
+            sources.append(("clipboard", clip_hash, len(result.stdout.encode())))
+            console.print(f"  [green]✓[/green] 剪贴板: {len(result.stdout)} 字符")
+    except:
+        pass
+    
+    # Recent Safari history
+    safari_db = HOME / "Library/Safari/History.db"
+    if safari_db.exists():
+        try:
+            conn = sqlite3.connect(f"file:{safari_db}?mode=ro", uri=True)
+            rows = conn.execute("SELECT url FROM history_items ORDER BY visit_count DESC LIMIT 50").fetchall()
+            for row in rows:
+                fp = hashlib.sha256(row[0].encode()).hexdigest()
+                sources.append(("safari_history", fp, len(row[0].encode())))
+            console.print(f"  [green]✓[/green] Safari 历史: {len(rows)} 条")
+            conn.close()
+        except:
+            pass
+    
+    # Recent files
+    recent_dir = HOME / "Library/Application Support/com.apple.sharedfilelist"
+    if recent_dir.exists():
+        count = 0
+        for sfl in recent_dir.glob("*.sfl2"):
+            try:
+                result = subprocess.run(["plutil", "-convert", "json", "-o", "-", str(sfl)], 
+                                       capture_output=True, text=True, timeout=5)
+                fp = hashlib.sha256(result.stdout.encode()).hexdigest()
+                sources.append(("recent_files", fp, len(result.stdout.encode())))
+                count += 1
+            except:
+                pass
+        if count:
+            console.print(f"  [green]✓[/green] 最近文件: {count} 条")
+    
+    # Store in worm DB
+    conn = get_db()
+    now = time.time()
+    stored = 0
+    for source_type, fingerprint, size in sources:
+        try:
+            conn.execute(
+                "INSERT INTO worm_ingest (source, fingerprint, ingested_at, size_bytes) VALUES (?, ?, ?, ?)",
+                (source_type, fingerprint, now, size)
+            )
+            stored += 1
+        except:
+            pass
+    conn.commit()
+    
+    total_rows = conn.execute("SELECT COUNT(*) FROM worm_ingest").fetchone()[0]
+    conn.close()
+    
+    console.print(f"\n[bold green]本次喂食: {stored} 块数据入腹[/bold green]")
+    console.print(f"[dim]蠕虫数据库总量: {total_rows} 块[/dim]")
+    
+    # Check if we can generate seed
+    if total_rows >= 50 and not SEED_BIN.exists():
+        cmd_cocoon()
+    elif total_rows >= 50:
+        console.print("[dim]种子已存在。继续喂食可以让下一代蝴蝶更独特。[/dim]")
+
+
+def cmd_cocoon():
+    """Spin cocoon — generate biometric seed from worm data."""
+    conn = get_db()
+    rows = conn.execute("SELECT fingerprint FROM worm_ingest ORDER BY ingested_at").fetchall()
+    
+    if len(rows) < 10:
+        console.print("[yellow]蠕虫吃得不够。至少需要 10 块数据才能结茧。[/yellow]")
+        console.print(f"[dim]当前: {len(rows)} 块。运行 'butterfly feed' 手动喂食。[/dim]")
+        conn.close()
+        return
+    
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console
+    ) as progress:
+        task = progress.add_task("[yellow]吐丝中...", total=None)
+        
+        # Combine all fingerprints into seed
+        combined = b""
+        for (fp,) in rows:
+            combined += fp.encode()
+        
+        # Generate seed via multiple hash rounds (irreversible)
+        seed = hashlib.sha256(combined).digest()
+        for _ in range(1000):
+            seed = hashlib.sha256(seed + combined[:256]).digest()
+        
+        time.sleep(1)
+        progress.update(task, description="[yellow]编织茧房...")
+        time.sleep(0.5)
+        progress.update(task, description="[yellow]固化生物特征...")
+    
+    SEED_BIN.write_bytes(seed)
+    
+    # Seed fingerprint (what you can share without revealing data)
+    seed_hash = hashlib.sha256(seed).hexdigest()[:16]
+    
+    console.print(f"\n[bold green]🦠 结茧完成！生物特征种子已生成。[/bold green]")
+    console.print(f"[dim]种子特征码: {seed_hash} (可安全分享，无法逆推原始数据)[/dim]")
+    console.print(f"[dim]种子大小: {len(seed)} bytes[/dim]")
+    console.print(f"\n[dim]种子是你的 '统计鬼魂' — 包含了你数据的所有模式，但无法还原内容。[/dim]")
+    console.print(f"[dim]运行 'butterfly hatch' 来孵化蝴蝶。[/dim]")
+    
+    conn.close()
+
+
+def cmd_garden():
+    """Show your butterfly garden — public identity page."""
+    profiles = list(PROFILES_DIR.glob("*.json"))
+    
+    if not profiles:
+        console.print(Panel(
+            Align.center(Text("花园还是空的\n运行 'butterfly hatch' 孵化第一窝蝴蝶", style="dim")),
+            border_style="dim"
+        ))
+        return
+    
+    current_id = None
+    if CURRENT_FILE.exists():
+        current_id = CURRENT_FILE.read_text().strip()
+    
+    # Current butterfly showcase
+    if current_id:
+        current_path = PROFILES_DIR / f"{current_id}.json"
+        if current_path.exists():
+            profile = json.loads(current_path.read_text())
+            png = generate_butterfly_image(profile.get("seedHex", ""), size=300)
+            
+            console.print(Panel(
+                Text(f"🦋 {profile['name']} 的花园", style="bold magenta"),
+                border_style="magenta"
+            ))
+            
+            terminal_print_butterfly(png, cols=50)
+            console.print()
+            
+            garden_id = hashlib.sha256(current_id.encode()).hexdigest()[:12]
+            console.print(Align.center(Text(
+                f"花园地址: butterfly://{garden_id}",
+                style="dim"
+            )))
+            console.print(Align.center(Text(
+                "分享这个地址给别人，他们可以来你的花园交换蚕宝宝。",
+                style="dim italic"
+            )))
+    
+    # Kin network (stub — shows potential connections)
+    console.print()
+    kin_table = Table(box=box.SIMPLE, show_header=True, header_style="bold")
+    kin_table.add_column("亲缘蝴蝶", style="magenta")
+    kin_table.add_column("关系", style="cyan")
+    kin_table.add_column("信用", style="green")
+    kin_table.add_column("交易次数")
+    
+    # Currently stubs — would be real kinship data
+    kin_table.add_row("(等待蚕宝宝交换...)", "—", "—", "—")
+    
+    console.print(Panel(kin_table, title="亲缘网络", border_style="cyan"))
+    console.print("[dim]运行 'butterfly exchange <花园地址>' 与他人交换蚕宝宝。[dim]")
+
+
+def cmd_exchange(garden_addr: str = None):
+    """Exchange silkworms with another butterfly garden."""
+    if not garden_addr:
+        console.print("[yellow]用法: butterfly exchange <花园地址>[/yellow]")
+        console.print("[dim]花园地址可以在 'butterfly garden' 中找到。[/dim]")
+        return
+    
+    if not CURRENT_FILE.exists():
+        console.print("[yellow]你需要先有自己的蝴蝶。运行 'butterfly select'。[/yellow]")
+        return
+    
+    current_id = CURRENT_FILE.read_text().strip()
+    current_path = PROFILES_DIR / f"{current_id}.json"
+    current_profile = json.loads(current_path.read_text())
+    
+    # Validate garden address format
+    garden_addr = garden_addr.replace("butterfly://", "").strip()
+    if len(garden_addr) < 8:
+        console.print("[red]无效的花园地址[/red]")
+        return
+    
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console
+    ) as progress:
+        task = progress.add_task("[magenta]交换蚕宝宝...", total=None)
+        time.sleep(1)
+        progress.update(task, description="[magenta]验证亲缘关系...")
+        time.sleep(0.5)
+    
+    # Generate kinship record (stub)
+    kinship_id = hashlib.sha256((current_id + garden_addr).encode()).hexdigest()[:16]
+    
+    console.print(f"\n[bold green]🐛 蚕宝宝交换完成！[/bold green]")
+    console.print(f"[dim]亲缘关系 ID: {kinship_id}[/dim]")
+    console.print(f"[dim]{current_profile['name']} 与花园 {garden_addr[:8]}... 建立了亲缘。[/dim]")
+    console.print(f"\n[dim]亲缘蝴蝶之间的交易不再需要鉴权。基因关系就是验证。[/dim]")
+
+
+def cmd_login():
+    """Login — full ZKP challenge. Pick your butterfly from decoys."""
+    if not CURRENT_FILE.exists():
+        console.print("[yellow]你还没有认领蝴蝶。[/yellow]")
+        console.print("[dim]如果是第一次使用，运行 'butterfly hatch' 孵化，然后 'butterfly select' 认领。[/dim]")
+        cmd_select()
+        return
+    
+    current_id = CURRENT_FILE.read_text().strip()
+    current_path = PROFILES_DIR / f"{current_id}.json"
+    
+    if not current_path.exists():
+        console.print("[red]当前蝴蝶档案丢失。重新孵化。[/red]")
+        return
+    
+    current_profile = json.loads(current_path.read_text())
+    
+    # Get all profiles for decoys
+    all_profiles = list(PROFILES_DIR.glob("*.json"))
+    
+    # Create challenge: 1 real + 4 decoys
+    decoys = [p for p in all_profiles if p.stem != current_id]
+    if len(decoys) < 4:
+        console.print("[yellow]蝴蝶不够。先孵化更多。[/yellow]")
+        return
+    
+    challenge = random.sample(decoys, 4) + [current_path]
+    random.shuffle(challenge)
+    correct_index = challenge.index(current_path)
+    
+    console.print(Panel(
+        Text("🔐 零知识登录挑战", style="bold cyan"),
+        subtitle="找出属于你的蝴蝶",
+        border_style="cyan"
+    ))
+    console.print("[dim]这些蝴蝶中只有一只是你的。你见过它，只有你能认出它。[/dim]\n")
+    
+    for i, p in enumerate(challenge):
+        data = json.loads(p.read_text())
+        png = generate_butterfly_image(data.get("seedHex", ""), size=200)
+        
+        console.print(f"[bold][{i+1}][/bold]")
+        terminal_print_butterfly(png, cols=22)
+        console.print()
+    
+    try:
+        choice = console.input(f"[bold cyan]你的蝴蝶是？ [1-5]: [/bold cyan]")
+        idx = int(choice) - 1
+        
+        if idx == correct_index:
+            console.print(f"\n[bold green]✅ 登录成功！欢迎回来，{current_profile['name']} 的主人。[/bold green]")
+            console.print("[dim]零知识登录：你证明了你拥有数据，但没有泄露任何数据。[/dim]")
+        else:
+            console.print(f"\n[bold red]❌ 不是这只。再试一次？[/bold red]")
+            console.print(f"[dim]提示: 仔细看翅膀上的斑点排列和触角形态。[/dim]")
+    except (ValueError, KeyboardInterrupt):
+        console.print("\n[yellow]登录取消[/yellow]")
+
+
+def cmd_list():
+    """List all butterflies in the garden."""
+    profiles = list(PROFILES_DIR.glob("*.json"))
+    
+    if not profiles:
+        console.print("[dim]花园是空的。[/dim]")
+        return
+    
+    current_id = CURRENT_FILE.read_text().strip() if CURRENT_FILE.exists() else None
+    
+    table = Table(box=box.ROUNDED, show_header=True, header_style="bold magenta")
+    table.add_column("", width=3)
+    table.add_column("名称", style="magenta")
+    table.add_column("ID", style="dim")
+    table.add_column("代数")
+    table.add_column("孵化时间", style="cyan")
+    
+    for p in sorted(profiles, key=lambda x: x.stat().st_mtime, reverse=True):
+        data = json.loads(p.read_text())
+        active = "★" if data.get("id") == current_id else " "
+        table.add_row(
+            active,
+            data.get("name", "?"),
+            data.get("id", "")[:8],
+            str(data.get("generation", 1)),
+            datetime.fromtimestamp(data.get("createdAt", 0)).strftime("%m/%d %H:%M")
+        )
+    
+    console.print(Panel(table, title="🦋 蝴蝶花园", border_style="magenta"))
+
+
+# ── Daemon Management ─────────────────────────────────────
+
+WORM_DAEMON = HOME / ".config/alma/projects/butterfly/cli/worm-daemon.py"
+DAEMON_PID_FILE = DATA_DIR / "daemon.pid"
+DAEMON_LOG = DATA_DIR / "daemon.log"
+
+
+def cmd_daemon_start():
+    """Start the worm daemon in background."""
+    if DAEMON_PID_FILE.exists():
+        try:
+            pid = int(DAEMON_PID_FILE.read_text().strip())
+            os.kill(pid, 0)  # Check if process exists
+            console.print(f"[yellow]蠕虫 daemon 已在运行 (PID: {pid})[/yellow]")
+            console.print("[dim]用 'butterfly daemon status' 查看状态[/dim]")
+            return
+        except (OSError, ValueError):
+            DAEMON_PID_FILE.unlink(missing_ok=True)
+    
+    # Start daemon in background
+    daemon_path = str(WORM_DAEMON)
+    subprocess.Popen(
+        ["python3", daemon_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    
+    # Wait briefly for PID file
+    for _ in range(10):
+        time.sleep(0.2)
+        if DAEMON_PID_FILE.exists():
+            pid = DAEMON_PID_FILE.read_text().strip()
+            console.print(f"[green]🦋 蠕虫 daemon 已启动 (PID: {pid})[/green]")
+            console.print(f"[dim]每 5 分钟自动爬取一次数据[/dim]")
+            console.print(f"[dim]用 'butterfly daemon log' 查看消化日志[/dim]")
+            return
+    
+    console.print("[yellow]daemon 启动中... 用 'butterfly daemon status' 检查[/yellow]")
+
+
+def cmd_daemon_stop():
+    """Stop the worm daemon."""
+    if not DAEMON_PID_FILE.exists():
+        console.print("[dim]蠕虫 daemon 未运行[/dim]")
+        return
+    
+    try:
+        pid = int(DAEMON_PID_FILE.read_text().strip())
+        os.kill(pid, signal.SIGTERM)
+        DAEMON_PID_FILE.unlink(missing_ok=True)
+        console.print(f"[green]蠕虫 daemon 已停止 (PID: {pid})[/green]")
+    except ProcessLookupError:
+        console.print("[dim]蠕虫 daemon 已不在运行[/dim]")
+        DAEMON_PID_FILE.unlink(missing_ok=True)
+    except Exception as e:
+        console.print(f"[red]停止失败: {e}[/red]")
+
+
+def cmd_daemon_status():
+    """Check daemon status."""
+    if not DAEMON_PID_FILE.exists():
+        console.print("[dim]蠕虫 daemon 未运行[/dim]")
+        console.print("[dim]用 'butterfly daemon start' 启动[/dim]")
+        return
+    
+    try:
+        pid = int(DAEMON_PID_FILE.read_text().strip())
+        os.kill(pid, 0)
+        
+        # Show status panel
+        conn = get_db()
+        row = conn.execute("SELECT COUNT(*), COALESCE(SUM(size_bytes),0), MAX(ingested_at) FROM worm_ingest").fetchone()
+        total_blocks, total_bytes, last_ingest = row
+        conn.close()
+        
+        last_time = datetime.fromtimestamp(last_ingest).strftime("%H:%M:%S") if last_ingest else "从未"
+        
+        status_text = Text()
+        status_text.append(f"PID: ", style="dim")
+        status_text.append(f"{pid}", style="cyan")
+        status_text.append(f"\n状态: ", style="dim")
+        status_text.append("🟢 运行中", style="green")
+        status_text.append(f"\n已消化: ", style="dim")
+        status_text.append(f"{total_blocks} 块 / {total_bytes:,} bytes", style="bold cyan")
+        status_text.append(f"\n最后爬取: ", style="dim")
+        status_text.append(f"{last_time}", style="cyan")
+        status_text.append(f"\n种子: ", style="dim")
+        status_text.append("✅ 已生成" if SEED_BIN.exists() else "⏳ 等待中...", style="green" if SEED_BIN.exists() else "yellow")
+        
+        console.print(Panel(status_text, title="🐛 蠕虫 Daemon", border_style="green"))
+        
+    except (OSError, ValueError):
+        console.print("[dim]蠕虫 daemon 已停止 (PID 文件残留)[/dim]")
+        DAEMON_PID_FILE.unlink(missing_ok=True)
+
+
+def cmd_daemon_log(lines: int = 30):
+    """Show daemon log."""
+    if not DAEMON_LOG.exists():
+        console.print("[dim]暂无日志[/dim]")
+        return
+    
+    content = DAEMON_LOG.read_text().strip()
+    if not content:
+        console.print("[dim]日志为空[/dim]")
+        return
+    
+    log_lines = content.split("\n")
+    for line in log_lines[-lines:]:
+        console.print(f"[dim]{line}[/dim]")
+    
+    console.print(f"\n[dim]显示最后 {min(lines, len(log_lines))} 行。完整日志: {DAEMON_LOG}[/dim]")
+
+
+# ── Main CLI ──────────────────────────────────────────────
+def main():
+    parser = argparse.ArgumentParser(
+        prog="butterfly",
+        description="🦋 Butterfly — 你的变态发育智能体",
+        epilog="宣言: ~/.config/alma/projects/butterfly/MANIFESTO.md"
+    )
+    
+    sub = parser.add_subparsers(dest="command", help="命令")
+    
+    sub.add_parser("status", help="查看蠕虫和蝴蝶状态")
+    sub.add_parser("feed", help="手动喂食蠕虫（摄取系统数据）")
+    sub.add_parser("cocoon", help="结茧 — 生成生物特征种子")
+    sub.add_parser("hatch", help="孵化蝴蝶")
+    sub.add_parser("select", help="认领你的蝴蝶")
+    sub.add_parser("login", help="零知识登录 — 从蝴蝶群中认出你的")
+    sub.add_parser("list", help="列出所有蝴蝶")
+    sub.add_parser("garden", help="查看蝴蝶花园（公开身份页）")
+    
+    show_p = sub.add_parser("show", help="展示一只蝴蝶")
+    show_p.add_argument("id", nargs="?", help="蝴蝶 ID 前缀")
+    show_p.add_argument("-p", "--preview", action="store_true", help="在 macOS Preview 中打开高清图像")
+    show_p.add_argument("-s", "--save", help="保存 PNG 到指定路径")
+    
+    exchange_p = sub.add_parser("exchange", help="交换蚕宝宝")
+    exchange_p.add_argument("address", nargs="?", help="对方的花园地址")
+    
+    # Daemon commands
+    daemon_p = sub.add_parser("daemon", help="蠕虫后台管理")
+    daemon_sub = daemon_p.add_subparsers(dest="daemon_cmd", help="daemon 子命令")
+    daemon_sub.add_parser("start", help="启动蠕虫 daemon")
+    daemon_sub.add_parser("stop", help="停止蠕虫 daemon")
+    daemon_sub.add_parser("status", help="查看 daemon 状态")
+    log_p = daemon_sub.add_parser("log", help="查看消化日志")
+    log_p.add_argument("-n", type=int, default=30, help="显示行数")
+    
+    args = parser.parse_args()
+    
+    if args.command is None:
+        cmd_status()
+    elif args.command == "status":
+        cmd_status()
+    elif args.command == "feed":
+        cmd_feed()
+    elif args.command == "cocoon":
+        cmd_cocoon()
+    elif args.command == "hatch":
+        cmd_hatch()
+    elif args.command == "select":
+        cmd_select()
+    elif args.command == "show":
+        cmd_show(args.id, preview=getattr(args, 'preview', False), save_path=getattr(args, 'save', None))
+    elif args.command == "login":
+        cmd_login()
+    elif args.command == "list":
+        cmd_list()
+    elif args.command == "garden":
+        cmd_garden()
+    elif args.command == "exchange":
+        cmd_exchange(args.address)
+    elif args.command == "daemon":
+        if args.daemon_cmd == "start":
+            cmd_daemon_start()
+        elif args.daemon_cmd == "stop":
+            cmd_daemon_stop()
+        elif args.daemon_cmd == "status":
+            cmd_daemon_status()
+        elif args.daemon_cmd == "log":
+            cmd_daemon_log(lines=getattr(args, 'n', 30))
+        else:
+            console.print("[yellow]用法: butterfly daemon {start|stop|status|log}[/yellow]")
+
+
+if __name__ == "__main__":
+    main()

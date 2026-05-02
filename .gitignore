@@ -1,0 +1,24 @@
+# Butterfly data (user-specific)
+profiles/
+seed.bin
+worm.db
+worm.db-shm
+worm.db-wal
+daemon.pid
+daemon.log
+current.txt
+
+# Archives
+archives/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
